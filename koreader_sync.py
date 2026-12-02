@@ -15,8 +15,8 @@ USERSDB = os.environ.get("KOSYNC_DATABASE", "sync.sqlite3")
 def database():
     return sync_storage.database(USERSDB)
 
-def initDb():
-    sync_storage.init_db(USERSDB)
+def initDb(*, migrate=False):
+    sync_storage.init_db(USERSDB, migrate=migrate)
 
 def getUser(userName):
     with database() as db:

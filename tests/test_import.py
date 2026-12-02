@@ -74,7 +74,7 @@ class ImportTests(unittest.TestCase):
         self.database = self.base / "sync.sqlite3"
         with sqlite3.connect(self.database) as db:
             db.executescript(SCHEMA)
-        sync_storage.init_db(self.database)
+        sync_storage.init_db(self.database, migrate=True)
         self.saved = int(time.time()) - 1000
 
     def tearDown(self):

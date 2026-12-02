@@ -38,6 +38,10 @@ Use `--cache PATH` to override it, or `--no-cache` to bypass it completely for
 that invocation. Previews never create or update cache files. An installation
 already using shared book IDs only needs `git pull --ff-only` followed by
 `sudo bash install-kosync-import.sh` to add caching to its existing timer.
+This stops the API, timer and scanner while replacing shared code and resumes
+previously active services afterward. It requires the installed server files to
+match the checkout; otherwise run full setup. Full setup stops all these units
+before backing up or migrating the database and restarts them after success.
 
 ## Identity matching
 

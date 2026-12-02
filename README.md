@@ -110,8 +110,19 @@ progress replace newer server progress. Files that change while being scanned
 are skipped for a later retry.
 
 After the full shared-ID upgrade, `sudo bash install-kosync-import.sh` updates
-just the importer/shared storage helper without restarting the service or
-changing timer configuration. `git pull` alone does not update installed files.
+the importer/shared storage helpers. It stops the timer, scanner and API before
+replacing shared code, then resumes services that were previously active. This
+also reloads an old worker when the files on disk have already been updated.
+It preserves timer configuration and refuses the partial update if the installed
+server, WSGI entrypoint or requirements differ from the checkout; use full setup
+in that case. `git pull` alone does not update installed files.
+
+Full setup likewise stops and verifies all three units before backing up or
+migrating the database. It starts the API and enables the timer afterward,
+resuming an interrupted scan. If an installer fails before restarting services,
+they remain stopped; fix the reported error and rerun full setup. Normal API startup checks the schema
+version and structure and refuses an older database requiring migration. Only
+full setup explicitly requests migration, after stopping all managed services.
 
 ## Scheduled mappings and pulls
 
@@ -219,6 +230,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s tests -v
 bash -n setup-koreader-sync.sh
 bash -n install-kosync-import.sh
+bash -n service-control.sh
 sh -n bin/kosync-map-scan
 ```
 

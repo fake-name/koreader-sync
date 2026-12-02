@@ -12,7 +12,7 @@ data_dir=/var/lib/koreader-sync
 unit_file=/etc/systemd/system/koreader-sync.service
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-trap 'printf "Setup stopped at line %s. Check: journalctl -u koreader-sync -n 50\n" "$LINENO" >&2' ERR
+trap 'printf "Setup stopped at line %s; services may remain stopped. Fix the error and rerun setup. Check: journalctl -u koreader-sync -n 50\n" "$LINENO" >&2' ERR
 
 [[ $EUID -eq 0 ]] || die 'Run this script as root or with sudo bash.'
 [[ -d /run/systemd/system ]] || die 'Run inside the LXC container with systemd running.'
@@ -20,13 +20,14 @@ command -v apt-get >/dev/null || die 'This script is for Debian/Ubuntu.'
 id herp >/dev/null 2>&1 || die 'The service account herp must already exist.'
 service_group=$(id -gn herp)
 [[ "$source_dir" != "$app_dir" ]] || die 'Run from a separate checkout, not /opt/koreader-sync.'
-for file in koreader_sync.py sync_storage.py scan_cache.py koreader-flask.py wsgi.py requirements.txt \
+for file in service-control.sh koreader_sync.py sync_storage.py scan_cache.py koreader-flask.py wsgi.py requirements.txt \
             import_sidecars.py install-kosync-import.sh bin/kosync-import \
             bin/kosync-map-scan systemd/koreader-sync-mappings.service \
             systemd/koreader-sync-mappings.timer systemd/koreader-sync-mappings.default \
             systemd/koreader-sync.service docs/SIDECAR-IMPORT.md; do
     [[ -f "$source_dir/$file" ]] || die "Missing $file; download or clone the entire repository."
 done
+source "$source_dir/service-control.sh"
 
 apt-get update
 apt-get install -y python3 python3-venv curl ca-certificates
@@ -41,8 +42,17 @@ CHECK_SOURCE
 
 install -d -o root -g root -m 0755 "$app_dir"
 install -d -o herp -g "$service_group" -m 0700 "$data_dir"
+
+# Resolve dependencies before stopping the service. The pinned versions are
+# the same as the earlier installer, so its existing environment can be reused.
+python3 -m venv "$app_dir/venv"
+"$app_dir/venv/bin/python" -m pip install --disable-pip-version-check -r "$source_dir/requirements.txt"
+
+# Quiesce every managed database user before backup, file replacement or migration.
+# Stop the timer first, then wait for the scanner and API to be fully stopped.
+kosync_stop_services
 if [[ -f "$data_dir/sync.sqlite3" ]]; then
-    # SQLite's backup API works while the existing service is still running.
+    # Back up after stopping all services so no pre-migration writes are missed.
     # It also rejects an incompatible JSON database rather than overwriting it.
     python3 - "$data_dir/sync.sqlite3" <<'BACKUP'
 from contextlib import closing
@@ -61,7 +71,7 @@ stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
 target = directory / f'{path.name}.{stamp}.{uuid.uuid4().hex[:8]}.bak'
 with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
     if source.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
-        sys.exit('Database integrity check failed; setup has not stopped the service.')
+        sys.exit('Database integrity check failed; services remain stopped.')
     with closing(sqlite3.connect(target)) as destination:
         source.backup(destination)
 print(f'Existing database backed up to {target}')
@@ -70,17 +80,6 @@ BACKUP
     chmod 0600 "$data_dir/sync.sqlite3"
 fi
 
-# Resolve dependencies before stopping the service. The pinned versions are
-# the same as the earlier installer, so its existing environment can be reused.
-python3 -m venv "$app_dir/venv"
-"$app_dir/venv/bin/python" -m pip install --disable-pip-version-check -r "$source_dir/requirements.txt"
-
-if systemctl cat koreader-sync.service >/dev/null 2>&1; then
-    systemctl stop koreader-sync.service
-fi
-if systemctl cat koreader-sync-mappings.timer >/dev/null 2>&1; then
-    systemctl stop koreader-sync-mappings.timer koreader-sync-mappings.service
-fi
 for file in koreader_sync.py sync_storage.py koreader-flask.py wsgi.py requirements.txt; do
     install -o root -g root -m 0644 "$source_dir/$file" "$app_dir/$file"
 done
@@ -89,7 +88,7 @@ install -o root -g root -m 0644 "$source_dir/systemd/koreader-sync.service" "$un
 # Migrate independent document keys into book identities, preserving accounts
 # and positions. The original progress table is retained as progress_legacy.
 runuser -u herp -- env PYTHONPATH="$app_dir" KOSYNC_DATABASE="$data_dir/sync.sqlite3" \
-    "$app_dir/venv/bin/python" -c 'import koreader_sync; koreader_sync.initDb()'
+    "$app_dir/venv/bin/python" -c 'import koreader_sync; koreader_sync.initDb(migrate=True)'
 chmod 0600 "$data_dir/sync.sqlite3"
 bash "$source_dir/install-kosync-import.sh"
 for unit in koreader-sync-mappings.service koreader-sync-mappings.timer; do
@@ -120,6 +119,7 @@ systemctl is-active --quiet koreader-sync.service
 status=$(curl --noproxy '*' --silent --show-error --max-time 5 \
     --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8082/users/auth)
 [[ "$status" == 401 ]] || die "Expected native authentication to reject an anonymous request; got $status."
+kosync_resume_scanner
 systemctl enable --now koreader-sync-mappings.timer
 
 container_addr=$(hostname -I 2>/dev/null | awk '{print $1}' || true)

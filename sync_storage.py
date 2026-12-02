@@ -21,11 +21,32 @@ def database(path, readonly=False, create=False):
         db.close()
 
 
-def init_db(path):
+def init_db(path, *, migrate=False):
     with database(path, create=True) as db:
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("PRAGMA user_version").fetchone()[0] > 1:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version > 1:
             raise sqlite3.DatabaseError("Database schema is newer than this server")
+        if version < 0:
+            raise sqlite3.DatabaseError("Unsupported database schema version")
+        objects = dict(db.execute("SELECT name, type FROM sqlite_master"))
+        if version == 1:
+            # Boot validates an existing database; it never repairs or migrates
+            # a schema while another API/scanner process could still be using it.
+            for name, kind, columns in (
+                ("users", "table", "username, userkey"),
+                ("books", "table", "username, book_id, progress, percentage, device, device_id, timestamp"),
+                ("document_aliases", "table", "username, document, book_id"),
+                ("progress", "view", "username, document, progress, percentage, device, device_id, timestamp"),
+            ):
+                if objects.get(name) != kind:
+                    raise sqlite3.DatabaseError(f"Invalid schema: expected {name} to be a {kind}")
+                db.execute(f"SELECT {columns} FROM {name} LIMIT 0")
+            return
+        if objects and not migrate:
+            raise sqlite3.DatabaseError(
+                "Database migration required; run setup-koreader-sync.sh to stop "
+                "the API and scanner before upgrading")
         db.execute("""CREATE TABLE IF NOT EXISTS users (
             username TEXT PRIMARY KEY NOT NULL, userkey TEXT NOT NULL)""")
         db.execute("""CREATE TABLE IF NOT EXISTS books (

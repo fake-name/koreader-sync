@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# Add a manual importer to the existing SQLite server; no restart or network needed.
+# Update the importer and shared helpers, restarting previously active services.
 set -Eeuo pipefail
 [[ $EUID -eq 0 ]] || { echo 'Run as root: bash install-kosync-import.sh' >&2; exit 1; }
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app_dir=/opt/koreader-sync
 database=/var/lib/koreader-sync/sync.sqlite3
+source "$source_dir/service-control.sh"
+# An importer-only update must not pair new storage code with an older server.
+# Full setup installs these files and dependencies before invoking this script.
+for file in koreader_sync.py wsgi.py requirements.txt; do
+    if ! cmp -s "$source_dir/$file" "$app_dir/$file"; then
+        printf 'ERROR: Installed %s differs from this checkout. Run setup-koreader-sync.sh to update the complete installation.\n' "$file" >&2
+        exit 1
+    fi
+done
 [[ -f "$app_dir/koreader_sync.py" && -f "$database" ]] || {
     echo 'The existing SQLite KOReader sync installation was not found.' >&2; exit 1;
 }
@@ -30,14 +39,31 @@ try:
 finally:
     db.close()
 CHECK_DB
-temporary=$(mktemp "$app_dir/.import-sidecars.XXXXXX")
-trap 'rm -f -- "$temporary"' EXIT
-install -o root -g root -m 0644 "$source_dir/import_sidecars.py" "$temporary"
-install -o root -g root -m 0644 "$source_dir/sync_storage.py" "$app_dir/sync_storage.py"
-install -o root -g root -m 0644 "$source_dir/scan_cache.py" "$app_dir/scan_cache.py"
-mv -f -- "$temporary" "$app_dir/import_sidecars.py"
-install -o root -g root -m 0644 "$source_dir/docs/SIDECAR-IMPORT.md" "$app_dir/SIDECAR-IMPORT.md"
-install -o root -g root -m 0755 "$source_dir/bin/kosync-import" /usr/local/bin/kosync-import
+temporary=$(mktemp -d "$app_dir/.import-update.XXXXXX")
+services_stopped=false
+cleanup() {
+    local status=$?
+    rm -rf -- "$temporary"
+    if (( status != 0 )) && [[ "$services_stopped" == true ]]; then
+        printf 'Update failed; services may remain stopped. Fix the error and run setup-koreader-sync.sh to recover.\n' >&2
+    fi
+}
+trap cleanup EXIT
+# Stage every replacement before interrupting the running services.
+for file in import_sidecars.py sync_storage.py scan_cache.py; do
+    install -o root -g root -m 0644 "$source_dir/$file" "$temporary/$file"
+done
+install -o root -g root -m 0644 "$source_dir/docs/SIDECAR-IMPORT.md" "$temporary/SIDECAR-IMPORT.md"
+install -o root -g root -m 0755 "$source_dir/bin/kosync-import" "$temporary/kosync-import"
+services_stopped=true
+kosync_stop_services
+for file in import_sidecars.py sync_storage.py scan_cache.py SIDECAR-IMPORT.md; do
+    mv -f -- "$temporary/$file" "$app_dir/$file"
+done
+install -o root -g root -m 0755 "$temporary/kosync-import" /usr/local/bin/kosync-import
+kosync_resume_services
+services_stopped=false
+printf '\nPreviously active API/scanner services have been restarted.\n'
 printf '\nInstalled manual importer; no import has been performed.\n\n'
 printf 'Preview:\n  runuser -u herp -- kosync-import /mnt/data/Reader_Sync\n\n'
 printf 'Import:\n  runuser -u herp -- kosync-import /mnt/data/Reader_Sync --apply\n\n'

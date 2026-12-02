@@ -143,14 +143,14 @@ class MigrationTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 db.executescript(fixtures.SCHEMA)
                 db.execute("INSERT INTO progress VALUES ('reader', 'old-key', '/body/p[42]', .7, 'Tablet', 't', 100)")
-            sync_storage.init_db(path)
+            sync_storage.init_db(path, migrate=True)
             with sync_storage.database(path) as db:
                 before = sync_storage.snapshot(db, 'reader')
                 self.assertEqual(before['old-key']['progress'], '/body/p[42]')
                 self.assertEqual(db.execute('SELECT userkey FROM users').fetchone()[0], 'test-key')
                 self.assertEqual(db.execute('SELECT count(*) FROM progress_legacy').fetchone()[0], 1)
                 self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
-            sync_storage.init_db(path)
+            sync_storage.init_db(path, migrate=True)
             with sync_storage.database(path) as db:
                 self.assertEqual(sync_storage.snapshot(db, 'reader'), before)
 
@@ -160,7 +160,38 @@ class MigrationTests(unittest.TestCase):
             with sqlite3.connect(path) as db:
                 db.executescript("CREATE TABLE progress (unexpected TEXT); INSERT INTO progress VALUES ('keep');")
             with self.assertRaises((IndexError, sqlite3.Error)):
-                sync_storage.init_db(path)
+                sync_storage.init_db(path, migrate=True)
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute('SELECT unexpected FROM progress').fetchone()[0], 'keep')
                 self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='books'").fetchone())
+
+    def test_normal_startup_refuses_legacy_migration_without_touching_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sync.sqlite3'
+            with sqlite3.connect(path) as db:
+                db.executescript(fixtures.SCHEMA)
+                db.execute("INSERT INTO progress VALUES ('reader', 'old-key', '/body/p[42]', .7, 'Tablet', 't', 100)")
+            before = path.read_bytes()
+            old_path = server.USERSDB
+            try:
+                server.USERSDB = str(path)
+                with self.assertRaisesRegex(sqlite3.DatabaseError, 'run setup-koreader-sync.sh'):
+                    server.initDb()
+            finally:
+                server.USERSDB = old_path
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_boot_rejects_future_version_and_malformed_current_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'sync.sqlite3'
+            sync_storage.init_db(path)
+            for mutation, error in [
+                ('PRAGMA user_version = 2', 'newer than this server'),
+                ('PRAGMA user_version = 1; DROP VIEW progress', 'expected progress to be a view'),
+            ]:
+                with sqlite3.connect(path) as db:
+                    db.executescript(mutation)
+                before = path.read_bytes()
+                with self.assertRaisesRegex(sqlite3.DatabaseError, error):
+                    sync_storage.init_db(path)
+                self.assertEqual(path.read_bytes(), before)

@@ -34,8 +34,8 @@ try:
     actual = {row[1] for row in db.execute('PRAGMA table_info(progress)')}
     if not expected <= actual:
         sys.exit('This is not the expected SQLite progress schema.')
-    if db.execute('PRAGMA user_version').fetchone()[0] != 1:
-        sys.exit('Run setup-koreader-sync.sh first to upgrade the server and database for shared book identities.')
+    if db.execute('PRAGMA user_version').fetchone()[0] != 2:
+        sys.exit('Run setup-koreader-sync.sh first to upgrade the server and database to the dashboard schema.')
 finally:
     db.close()
 CHECK_DB

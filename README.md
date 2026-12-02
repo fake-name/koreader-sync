@@ -124,6 +124,31 @@ they remain stopped; fix the reported error and rerun full setup. Normal API sta
 version and structure and refuses an older database requiring migration. Only
 full setup explicitly requests migration, after stopping all managed services.
 
+## Diagnosing missing progress
+
+Open `http://SERVER-IP:8082/` and enter your existing KOReader sync username
+and password at the HTTP Basic prompt. Each account sees its own books. Install
+this release with the full setup command above to migrate the database.
+
+The top table shows the 50 most recent saved book positions, newest first.
+Expand **Linked keys** to see which content and filename hashes share a book.
+The time is UTC. For uploads it is the server save time. For an imported
+position it is the stored sidecar timestamp. The next scheduled mapping scan
+fills in filenames and key types for existing books. To run it immediately use
+`sudo systemctl start koreader-sync-mappings.service`.
+
+**Recent sync requests** keeps up to 100 authenticated progress pushes and
+pulls per account, starting at installation. Both a successful pull and an
+empty pull return HTTP 200 to the reader. **Unknown key** means that the exact
+key had no mapping when requested. **No saved position** means that the key
+was mapped but its book had no progress. Compare the requested key with the
+other reader's last push and its linked keys. The table retains the original
+result and position even if a later scan identifies the key or a device
+overwrites the position. Older saved positions whose upload key was never
+recorded show **Unknown**. Authentication and server errors remain in
+`journalctl -u koreader-sync`. A busy database may omit a pull from the
+history so readers can still retrieve progress during a scan.
+
 ## Scheduled mappings and pulls
 
 Setup enables a scan two minutes after boot and 15 minutes after each completed

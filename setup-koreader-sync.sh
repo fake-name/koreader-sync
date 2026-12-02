@@ -24,7 +24,7 @@ for file in service-control.sh koreader_sync.py sync_storage.py scan_cache.py ko
             import_sidecars.py install-kosync-import.sh bin/kosync-import \
             bin/kosync-map-scan systemd/koreader-sync-mappings.service \
             systemd/koreader-sync-mappings.timer systemd/koreader-sync-mappings.default \
-            systemd/koreader-sync.service docs/SIDECAR-IMPORT.md; do
+            systemd/koreader-sync.service docs/SIDECAR-IMPORT.md templates/dashboard.html; do
     [[ -f "$source_dir/$file" ]] || die "Missing $file; download or clone the entire repository."
 done
 source "$source_dir/service-control.sh"
@@ -83,6 +83,8 @@ fi
 for file in koreader_sync.py sync_storage.py koreader-flask.py wsgi.py requirements.txt; do
     install -o root -g root -m 0644 "$source_dir/$file" "$app_dir/$file"
 done
+install -d -o root -g root -m 0755 "$app_dir/templates"
+install -o root -g root -m 0644 "$source_dir/templates/dashboard.html" "$app_dir/templates/dashboard.html"
 install -o root -g root -m 0644 "$source_dir/systemd/koreader-sync.service" "$unit_file"
 
 # Migrate independent document keys into book identities, preserving accounts

@@ -186,8 +186,8 @@ class MigrationTests(unittest.TestCase):
             path = Path(directory) / 'sync.sqlite3'
             sync_storage.init_db(path)
             for mutation, error in [
-                ('PRAGMA user_version = 2', 'newer than this server'),
-                ('PRAGMA user_version = 1; DROP VIEW progress', 'expected progress to be a view'),
+                ('PRAGMA user_version = 3', 'newer than this server'),
+                ('PRAGMA user_version = 2; DROP VIEW progress', 'expected progress to be a view'),
             ]:
                 with sqlite3.connect(path) as db:
                     db.executescript(mutation)

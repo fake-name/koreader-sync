@@ -33,7 +33,7 @@ FIELDS = {b"doc_path", b"partial_md5_checksum", b"last_xpointer",
 MD5 = re.compile(r"[0-9a-fA-F]{32}\Z")
 METADATA = re.compile(r"metadata\.([^.]+)\.lua\Z")
 DEVICE = "KOReader sidecar import"
-DEVICE_ID = "kosync-sidecar-import-v1"
+DEVICE_ID = sync_storage.SIDECAR_DEVICE_ID
 
 
 class Invalid(ValueError):
@@ -466,7 +466,7 @@ def select_user(db, username):
     users = [row[0] for row in db.execute("SELECT username FROM users ORDER BY username")]
     expected = {"username", "document", "progress", "percentage", "device", "device_id", "timestamp"}
     actual = {row[1] for row in db.execute("PRAGMA table_info(progress)")}
-    if not expected <= actual or db.execute("PRAGMA user_version").fetchone()[0] != 1:
+    if not expected <= actual or db.execute("PRAGMA user_version").fetchone()[0] != sync_storage.SCHEMA_VERSION:
         raise Invalid("run setup-koreader-sync.sh to upgrade the server/database before using this importer")
     if username is None:
         if len(users) != 1:
@@ -547,7 +547,6 @@ def plan(books, names, existing, force, now, report, counts, mappings_only=False
         if name in ambiguous:
             counts["collisions"] += 1
             report(f"COLLISION: {name!r} has different or unverifiable content IDs; filename ID will be skipped")
-    keys_by_path = {}
     for book in books:
         keys = set(known_paths[book.book_path])
         if book.filename not in ambiguous:
@@ -556,7 +555,6 @@ def plan(books, names, existing, force, now, report, counts, mappings_only=False
         for key in sorted(keys):
             if key in existing:
                 identities.join([key, "book:" + existing[key]["book_id"]])
-        keys_by_path[book.book_path] = keys
     groups = defaultdict(list)
     for book in books:
         groups[identities.root(book.content_id)].append(book)
@@ -566,7 +564,13 @@ def plan(books, names, existing, force, now, report, counts, mappings_only=False
             counts["errors"] += 1
             report(f"SKIP: files for {copies[0].filename!r} changed during scanning; rerun")
             continue
-        aliases = set().union(*(keys_by_path[book.book_path] for book in copies))
+        key_types = defaultdict(int)
+        for book in copies:
+            for key in known_paths[book.book_path]:
+                key_types[key] |= sync_storage.CONTENT_KEY
+            if book.filename not in ambiguous:
+                key_types[book.name_id] |= sync_storage.FILENAME_KEY
+        aliases = set(key_types)
         # Include the whole existing identity, including historical keys that
         # no longer appear anywhere in the scanned directory.
         previous = {existing[key]["book_id"] for key in aliases if key in existing}
@@ -576,7 +580,7 @@ def plan(books, names, existing, force, now, report, counts, mappings_only=False
         valid_rows = [row for _, row in sorted(rows.items())
                       if row["progress"] is not None and row["percentage"] is not None]
         winner = max(valid_rows, key=lambda row: row["percentage"], default=None)
-        selected = {key: winner[key] for key in sync_storage.POSITION_FIELDS} if winner else None
+        selected = {key: winner[key] for key in (*sync_storage.POSITION_FIELDS, "last_document")} if winner else None
         readable = [book for book in copies if book.progress is not None and book.percentage is not None]
         if not mappings_only and readable:
             source = max(readable, key=lambda book: book.percentage)
@@ -595,25 +599,28 @@ def plan(books, names, existing, force, now, report, counts, mappings_only=False
                     timestamp = max([timestamp] + [row["timestamp"] for row in valid_rows
                                     if (row["progress"], row["percentage"]) == position])
                 if not winner or (winner["progress"], winner["percentage"]) != position:
-                    selected = dict(progress=source.progress, percentage=source.percentage,
+                    selected = dict(last_document=None, progress=source.progress, percentage=source.percentage,
                                     device=DEVICE, device_id=DEVICE_ID, timestamp=timestamp)
         current = rows.get(target)
         position_changed = selected is not None and (not current or
-            any(current[key] != selected[key] for key in sync_storage.POSITION_FIELDS))
+            any(current[key] != selected[key] for key in (*sync_storage.POSITION_FIELDS, "last_document")))
         new_aliases = {key for key in aliases if key not in existing}
         merged = max(0, len(previous) - 1)
-        if not new_aliases and not merged and not position_changed:
+        names_in_group = {book.filename for book in copies}
+        label = current["filename"] if current and current["filename"] in names_in_group else min(names_in_group)
+        metadata_changed = (not current or current["filename"] != label or any(
+            key in existing and existing[key]["key_types"] & kinds != kinds for key, kinds in key_types.items()))
+        if not new_aliases and not merged and not position_changed and not metadata_changed:
             counts["unchanged_ids"] += len(aliases)
             continue
         counts["changed_books"] += 1
         counts["new_aliases"] += len(new_aliases)
         counts["merged_books"] += merged
         counts["written_ids"] += len(all_aliases) if position_changed or merged else len(new_aliases)
-        label = copies[0].filename
         detail = f" -> {selected['percentage']:.2%}" if selected else " (no reading position)"
         report(f"LINK: {label!r}: {len(all_aliases)} keys, {len(copies)} copies{detail}")
         operations.append(dict(book_id=target, previous_ids=sorted(previous),
-                               aliases=sorted(aliases), position=selected if position_changed else None))
+                               aliases=sorted(aliases), filename=label, key_types=dict(key_types), position=selected if position_changed else None))
     return operations
 
 def backup_database(path):

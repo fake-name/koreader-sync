@@ -152,7 +152,7 @@ class InstallerTests(unittest.TestCase):
                 for old, new in replacements.items():
                     contents = contents.replace(old, new)
             (self.source / name).write_text(contents)
-        for name in ('bin', 'systemd', 'docs'):
+        for name in ('bin', 'systemd', 'docs', 'templates'):
             shutil.copytree(REPOSITORY / name, self.source / name)
         for name in ('koreader_sync.py', 'wsgi.py', 'requirements.txt'):
             shutil.copy2(self.source / name, self.app / name)
@@ -238,7 +238,7 @@ class InstallerTests(unittest.TestCase):
         self.assertGreater(events.index(['start', SCAN]), events.index(['restart', API]))
         self.assertTrue(all(value == 'active' for value in self.state()['units'].values()))
         with sqlite3.connect(self.database) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], sync_storage.SCHEMA_VERSION)
             self.assertEqual(db.execute('SELECT progress FROM progress').fetchone()[0], '/body/p[2]')
         backups = list((self.data / 'setup-backups').glob('*.bak'))
         self.assertEqual(len(backups), 1)

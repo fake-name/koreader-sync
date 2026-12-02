@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Recently synced books · KOReader Sync</title>
+<style>
+:root{color-scheme:light dark;--page:#f7f7f3;--surface:#fff;--ink:#202825;--muted:#505e58;--line:#ccd4ce;--accent:#21624b;--notice:#924810}
+@media(prefers-color-scheme:dark){:root{--page:#18201c;--surface:#202a24;--ink:#ecf1ec;--muted:#b5c3b9;--line:#425146;--accent:#98d8b5;--notice:#ffc483}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.45 system-ui,sans-serif}
+main{max-width:84rem;margin:auto;padding:1rem clamp(.75rem,3vw,3rem) 3rem}
+header{display:flex;align-items:center;gap:1rem;border-bottom:1px solid var(--line);padding:.25rem 0 .85rem}
+header strong{color:var(--accent)} header span{margin-left:auto;overflow-wrap:anywhere} a,summary{color:var(--accent)}
+a{padding:.3rem .5rem} h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.15;margin:1.6rem 0 .7rem}
+h1{font-size:clamp(1.7rem,4vw,2.5rem)} h2{font-size:1.55rem}
+table{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--surface)}
+th,td{text-align:left;vertical-align:top;padding:.65rem .75rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{font-size:.82rem;background:var(--page);color:var(--muted)} .book{width:38%}.when{width:19%}
+code{font: .81rem/1.4 ui-monospace,monospace;overflow-wrap:anywhere}
+time,.pct{font-variant-numeric:tabular-nums} small,details{display:block;color:var(--muted);font-size:.83rem}
+summary{cursor:pointer} details ul{margin:.25rem 0;padding-left:1rem} .key{display:block}.miss{color:var(--notice);font-weight:600}
+.empty{padding:1rem;background:var(--surface);border:1px solid var(--line)} .mobile{display:none}
+@media(max-width:46rem){
+  thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  tbody,tr,td{display:block;width:auto}
+  table{display:block} tr{border-top:1px solid var(--line);padding:.7rem}
+  td{border:0;padding:.15rem 0}.mobile{display:inline;color:var(--muted);font-size:.83rem}
+}
+</style>
+{% macro position(row) %}
+  {% if row.percentage is number %}<strong class="pct">{{ '%.1f'|format(row.percentage * 100) }}%</strong>{% endif %}
+  {% if row.progress is not none %}<code class="key">{{ row.progress }}</code>{% elif row.percentage is none %}—{% endif %}
+{% endmacro %}
+{% macro stamp(row) %}<span class="mobile">UTC · </span><time>{{ row.timestamp|sync_time }}</time>{% endmacro %}
+<body><main>
+<header><strong>KOReader Sync</strong><span>{{ account }}</span><a href="{{ url_for('dashboard') }}">Refresh</a></header>
+<h1>Recently synced books</h1>
+{% if books %}
+<table aria-label="Recently synced books"><thead><tr><th class="book" scope="col">Book</th><th scope="col">Sync source</th><th scope="col">Progress</th><th class="when" scope="col">Position time (UTC)</th></tr></thead><tbody>
+{% for row in books %}
+<tr><td><strong>{{ row.filename or 'Unidentified book' }}</strong>
+{% if not row.filename %}<code class="key">{{ row.document }}</code>{% endif %}
+<details><summary>Linked keys ({{ aliases[row.book_id]|length }})</summary><ul>
+{% for alias in aliases[row.book_id] %}<li>{{ key_names.get(alias.key_types, 'Unknown') }} · <code>{{ alias.document }}</code>{% if alias.document == row.last_document %} (last push){% endif %}</li>{% endfor %}
+</ul></details></td>
+<td><span class="mobile">Source · </span>{{ 'Sidecar import' if row.imported else key_names.get(row.key_types, 'Unknown') }}{% if row.device %}<small>{{ row.device }}</small>{% endif %}</td>
+<td>{{ position(row) }}</td><td>{{ stamp(row) }}</td></tr>
+{% endfor %}</tbody></table>
+{% else %}<p class="empty">No saved reading progress for this account yet.</p>{% endif %}
+<h2>Recent sync requests</h2>
+{% if history %}
+<table aria-label="Recent sync requests"><thead><tr><th class="book" scope="col">Book and requested key</th><th scope="col">Request result</th><th scope="col">Progress</th><th class="when" scope="col">Sync time (UTC)</th></tr></thead><tbody>
+{% for row in history %}
+<tr><td><strong>{{ row.filename or 'Unidentified book' }}</strong><code class="key">{{ row.document }}</code><small>{{ key_names.get(row.key_types, 'Unknown key type') }}</small></td>
+<td>{% if row.outcome == 'saved' %}Push · Saved{% if row.device %}<small>{{ row.device }}</small>{% endif %}
+{% elif row.outcome == 'returned' %}Pull · Returned progress
+{% elif row.outcome == 'unknown_key' %}<span class="miss">Pull · Unknown key</span>
+{% else %}<span class="miss">Pull · No saved position</span>{% endif %}</td>
+<td>{{ position(row) }}</td><td>{{ stamp(row) }}</td></tr>
+{% endfor %}</tbody></table>
+{% else %}<p class="empty">The next authenticated progress push or pull will appear here.</p>{% endif %}
+</main></body></html>

@@ -1,11 +1,15 @@
 import os
+import hashlib
+import hmac
+import sqlite3
+from datetime import datetime, timezone
 import time
 import sync_storage
 import argparse
 import logging
 import traceback
 from logging.handlers import RotatingFileHandler
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, make_response, render_template
 
 USERSDB = os.environ.get("KOSYNC_DATABASE", "sync.sqlite3")
 
@@ -35,13 +39,24 @@ def addUser(userName, userKey):
 
 def getPosition(username, document):
     with database() as db:
-        return sync_storage.get_position(db, username, document)
+        position, outcome = sync_storage.lookup_position(db, username, document)
+        # Pulls remain available while an importer holds the SQLite write lock.
+        # A missed diagnostic entry must not turn a successful read into a 500.
+        db.execute("PRAGMA busy_timeout = 100")
+        try:
+            sync_storage.record_request(db, username, document, int(time.time()), outcome, position)
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+            app.logger.warning("Could not record sync pull in dashboard history", exc_info=True)
+        return position
 
 def updatePosition(username, document, position):
     timestamp = int(time.time())
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
         sync_storage.put_position(db, username, document, position, timestamp)
+        sync_storage.record_request(db, username, document, timestamp, 'saved', position)
     return timestamp
 
 ### Database stuff ends here
@@ -49,6 +64,37 @@ def updatePosition(username, document, position):
 # Web Server stuff
 
 app = Flask(__name__)
+
+@app.template_filter("sync_time")
+def sync_time(timestamp):
+    try:
+        return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, OSError, OverflowError, ValueError):
+        return "Unknown"
+
+
+@app.get("/")
+def dashboard():
+    auth = request.authorization
+    user = getUser(auth.username) if auth and auth.type == "basic" and auth.username else None
+    # KOReader registers the hex MD5 of the UTF-8 password as the API key.
+    # The browser sends the original password via HTTP Basic.
+    if not (user and auth.password is not None and hmac.compare_digest(
+            hashlib.md5(auth.password.encode("utf-8")).hexdigest().encode("ascii"),
+            user["userkey"].encode("utf-8"))):
+        response = make_response("KOReader sync login required.", 401)
+        response.headers["WWW-Authenticate"] = 'Basic realm="KOReader Sync", charset="UTF-8"'
+    else:
+        with sync_storage.database(USERSDB, readonly=True) as db:
+            db.execute("BEGIN")
+            books, history, aliases = sync_storage.dashboard_rows(db, user["username"])
+        response = make_response(render_template(
+            "dashboard.html", books=books, history=history, aliases=aliases, account=user["username"],
+            key_names={1: "Content hash", 2: "Filename", 3: "Content hash / filename"}))
+    response.headers["Cache-Control"] = "private, no-store"
+    response.vary.add("Authorization")
+    return response
+
 
 @app.get("/healthcheck")
 def healthcheck():
